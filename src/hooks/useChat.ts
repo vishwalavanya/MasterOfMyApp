@@ -22,10 +22,9 @@ export function useChat(collectionName: string, nickname?: string) {
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const isClearingRef  = useRef(false);
 
-  // ── Subscribe ────────────────────────────────────────────────────────────
+  // ── Subscribe ─────────────────────────────────────────────────────────────
   const subscribe = () => {
     if (isClearingRef.current) return;
-
     if (unsubscribeRef.current) {
       unsubscribeRef.current();
       unsubscribeRef.current = null;
@@ -43,9 +42,13 @@ export function useChat(collectionName: string, nickname?: string) {
         if (isClearingRef.current) return;
 
         const allMsgs = snap.docs
-          .map((d) => ({ id: d.id, ...d.data(), ts: d.data().ts || serverTimestamp() }))
-          // 🔥 FIX: Filter out messages this user has deleted
-          // Only show messages where deletedFor does NOT contain this user's nickname
+          .map((d) => ({
+            id: d.id,
+            ...d.data(),
+            ts: d.data().ts || serverTimestamp(),
+          }))
+          // Header dustbin = per-user delete (deletedFor field)
+          // Only filter out messages deleted by this user via header dustbin
           .filter((msg: any) => {
             if (!msg.deletedFor) return true;
             return !msg.deletedFor.includes(nickname);
@@ -77,7 +80,7 @@ export function useChat(collectionName: string, nickname?: string) {
     };
   }, [collectionName, nickname]);
 
-  // ── Send ─────────────────────────────────────────────────────────────────
+  // ── Send ──────────────────────────────────────────────────────────────────
   const send = async (
     text: string,
     type: string = "text",
@@ -99,7 +102,7 @@ export function useChat(collectionName: string, nickname?: string) {
         seenBy:          [],
         moodMetadata:    moodMetadata || null,
         clientTimestamp: new Date().toISOString(),
-        deletedFor:      [], // 🔥 every message starts with empty deletedFor array
+        deletedFor:      [], // used only by header dustbin (per-user delete)
       };
 
       if (type === "image") {
@@ -116,10 +119,10 @@ export function useChat(collectionName: string, nickname?: string) {
         messageData.mimeType = mimeType;
         messageData.text     = "";
       } else if (type === "system") {
-        messageData.text          = text;
-        messageData.by            = "System";
-        messageData.replyTo       = null;
-        messageData.moodMetadata  = null;
+        messageData.text         = text;
+        messageData.by           = "System";
+        messageData.replyTo      = null;
+        messageData.moodMetadata = null;
       } else {
         messageData.text = text;
       }
@@ -132,26 +135,23 @@ export function useChat(collectionName: string, nickname?: string) {
     }
   };
 
-  // ── Delete single message (only for this user) ───────────────────────────
+  // ── Delete single message — HARD DELETE for BOTH users ───────────────────
+  // This is triggered by the per-message dustbin icon
+  // It permanently deletes the document so NEITHER user sees it anymore
   const deleteMessage = async (messageId: string) => {
     try {
-      // 🔥 FIX: Don't hard-delete. Add this user to the deletedFor array.
-      // The other user still sees the message.
-      await updateDoc(doc(db, collectionName, messageId), {
-        deletedFor: arrayUnion(nickname),
-      });
+      await deleteDoc(doc(db, collectionName, messageId));
     } catch (error) {
       console.error("Error deleting message:", error);
       throw error;
     }
   };
 
-  // ── Clear ALL messages (only for this user) ──────────────────────────────
+  // ── Clear ALL messages — SOFT DELETE for THIS user only ──────────────────
+  // This is triggered by the header dustbin icon
+  // It adds nickname to deletedFor so only THIS user's view is cleared
+  // The other user still sees all their messages
   const clear = async () => {
-    // 🔥 FIX: Instead of deleting documents from Firestore (which affects both users),
-    // we add this user's nickname to the deletedFor field of every message.
-    // The other user's listener filters by their own nickname, so they still see everything.
-
     isClearingRef.current = true;
 
     if (unsubscribeRef.current) {
@@ -166,9 +166,8 @@ export function useChat(collectionName: string, nickname?: string) {
       const snapshot = await getDocs(collection(db, collectionName));
 
       if (!snapshot.empty) {
-        console.log(`Marking ${snapshot.docs.length} messages as deleted for ${nickname}...`);
+        console.log(`Marking ${snapshot.docs.length} messages as deleted for ${nickname}`);
 
-        // Batch update — add nickname to deletedFor on every message
         const docs = snapshot.docs;
         for (let i = 0; i < docs.length; i += 500) {
           const batch = writeBatch(db);
@@ -179,13 +178,10 @@ export function useChat(collectionName: string, nickname?: string) {
             });
           });
           await batch.commit();
-          console.log(`Updated batch ${Math.floor(i / 500) + 1}`);
         }
-
-        console.log(`✅ All messages hidden for ${nickname}`);
+        console.log(`✅ All messages hidden for ${nickname} only`);
       }
 
-      // Small wait for Firestore to propagate
       await new Promise(resolve => setTimeout(resolve, 800));
 
     } catch (error) {
