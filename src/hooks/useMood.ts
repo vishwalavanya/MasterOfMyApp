@@ -1,4 +1,4 @@
-]import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { doc, onSnapshot, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useChat } from './useChat';
